@@ -499,35 +499,64 @@ export async function sendMessageToConversation(
           )
         : (contentText ?? null);
 
-  const { data: messageRecord, error: msgError } = await db
+  const baseMessageRow: Record<string, unknown> = {
+    conversation_id: conversationId,
+    sender_type: 'agent',
+    sender_id: senderId ?? null,
+    content_type: messageType,
+    content_text: persistedText,
+    media_url:
+      messageType === 'template'
+        ? templateHeaderMediaUrl(templateRow, templateMessageParams)
+        : mediaUrl || null,
+    template_name: templateName || null,
+    interactive_payload:
+      messageType === 'interactive' ? interactivePayload : null,
+    message_id: waMessageId,
+    status: 'sent',
+    reply_to_message_id: replyToMessageId || null,
+  };
+
+  // Optional columns introduced in migration 061; only send when populated,
+  // and retry with baseMessageRow if PostgREST's schema cache lacks them.
+  const optionalColumns: Record<string, unknown> = {};
+  if (mediaId) optionalColumns.media_id = mediaId;
+  if (isMediaKind && contentText) optionalColumns.caption = contentText;
+
+  const hasOptionalColumns = Object.keys(optionalColumns).length > 0;
+  let { data: messageRecord, error: msgError } = await db
     .from('messages')
-    .insert({
-      conversation_id: conversationId,
-      sender_type: 'agent',
-      sender_id: senderId ?? null,
-      content_type: messageType,
-      content_text: persistedText,
-      media_url:
-        messageType === 'template'
-          ? templateHeaderMediaUrl(templateRow, templateMessageParams)
-          : mediaUrl || null,
-      media_id: mediaId || null,
-      caption: isMediaKind ? (contentText || null) : null,
-      template_name: templateName || null,
-      interactive_payload:
-        messageType === 'interactive' ? interactivePayload : null,
-      message_id: waMessageId,
-      status: 'sent',
-      reply_to_message_id: replyToMessageId || null,
-    })
+    .insert(
+      hasOptionalColumns
+        ? { ...baseMessageRow, ...optionalColumns }
+        : baseMessageRow
+    )
     .select()
     .single();
 
-  if (msgError) {
+  if (
+    msgError &&
+    hasOptionalColumns &&
+    (msgError.code === 'PGRST204' || /schema cache/i.test(msgError.message ?? ''))
+  ) {
+    console.warn(
+      '[send-message] retrying message insert without optional columns:',
+      msgError.message
+    );
+    const retry = await db
+      .from('messages')
+      .insert(baseMessageRow)
+      .select()
+      .single();
+    messageRecord = retry.data;
+    msgError = retry.error;
+  }
+
+  if (msgError || !messageRecord) {
     console.error('[send-message] error inserting sent message:', msgError);
     throw new SendMessageError(
       'db_error',
-      `Message sent to Meta but failed to save to DB: ${msgError.message}`,
+      `Message sent to Meta but failed to save to DB: ${msgError?.message ?? 'Unknown error'}`,
       500
     );
   }

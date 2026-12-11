@@ -83,3 +83,6 @@ ALTER TABLE messages ADD COLUMN IF NOT EXISTS caption TEXT;
 GRANT ALL ON whatsapp_conversation_window TO anon, authenticated, service_role;
 GRANT ALL ON whatsapp_message_usage TO anon, authenticated, service_role;
 GRANT ALL ON quick_replies TO anon, authenticated, service_role;
+
+-- 6. Reload PostgREST schema cache ----------------------------
+NOTIFY pgrst, 'reload schema';

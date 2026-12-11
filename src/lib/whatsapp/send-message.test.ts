@@ -552,3 +552,79 @@ describe('sendMessageToConversation — statuses that beat the insert', () => {
     );
   });
 });
+
+describe('sendMessageToConversation — schema cache resilience', () => {
+  it('omits caption and media_id for template sends', async () => {
+    const captured: CapturedWrites = {};
+    await sendMessageToConversation(
+      sendPathDb([TEMPLATE_ROW], captured),
+      'acct-1',
+      {
+        conversationId: 'cv-1',
+        messageType: 'template',
+        templateName: 'order_update',
+        templateParams: ['A123', 'Friday'],
+      }
+    );
+
+    expect(captured.message).toBeDefined();
+    expect('caption' in captured.message!).toBe(false);
+    expect('media_id' in captured.message!).toBe(false);
+  });
+
+  it('retries without optional 061 columns when PostgREST reports PGRST204 schema cache error', async () => {
+    const inserts: Array<Record<string, unknown>> = [];
+    const baseDb = sendPathDb([], {}, { id: 'ct-1', phone: '+15551234567' });
+    const db = {
+      from(table: string) {
+        const inner = baseDb.from(table) as unknown as Record<string, unknown>;
+        if (table !== 'messages') return inner;
+        let lastRow: Record<string, unknown> = {};
+        const builder: Record<string, unknown> = {
+          select: () => builder,
+          eq: () => builder,
+          order: () => builder,
+          limit: () => builder,
+          insert: (row: Record<string, unknown>) => {
+            lastRow = row;
+            inserts.push(row);
+            return builder;
+          },
+          maybeSingle: inner.maybeSingle,
+          single: async () => {
+            if ('caption' in lastRow || 'media_id' in lastRow) {
+              return {
+                data: null,
+                error: {
+                  code: 'PGRST204',
+                  message: "Could not find the 'caption' column of 'messages' in the schema cache",
+                },
+              };
+            }
+            return { data: { id: 'msg-fallback-1' }, error: null };
+          },
+        };
+        return builder;
+      },
+    } as unknown as SupabaseClient;
+
+    const result = await sendMessageToConversation(db, 'acct-1', {
+      conversationId: 'cv-1',
+      messageType: 'image',
+      mediaUrl: 'https://cdn.example.com/photo.jpg',
+      mediaId: 'media-123',
+      contentText: 'Hello photo',
+    });
+
+    expect(result.messageId).toBe('msg-fallback-1');
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0]).toMatchObject({
+      media_id: 'media-123',
+      caption: 'Hello photo',
+      content_text: 'Hello photo',
+    });
+    expect(inserts[1]).toMatchObject({ content_text: 'Hello photo' });
+    expect('caption' in inserts[1]).toBe(false);
+    expect('media_id' in inserts[1]).toBe(false);
+  });
+});
