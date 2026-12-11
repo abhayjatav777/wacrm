@@ -7,6 +7,7 @@ import {
   phoneVariants,
   phonesMatch,
   sanitizePhoneForMeta,
+  stripInvisiblePhoneChars,
 } from "./phone-utils";
 
 describe("sanitizePhoneForMeta", () => {
@@ -145,6 +146,13 @@ describe("parseInternationalPhone", () => {
     expect(parseInternationalPhone("+14155551212")).toBe("14155551212");
     expect(parseInternationalPhone("+1 (415) 555-1212")).toBe("14155551212");
     expect(parseInternationalPhone("  +370 639.49836 ")).toBe("37063949836");
+  });
+
+  it("tolerates invisible BiDi/zero-width marks, fullwidth +, and Unicode dashes", () => {
+    expect(parseInternationalPhone("\u202A+44 7700 900123\u202C")).toBe("447700900123");
+    expect(parseInternationalPhone("\u200E+91 98765\u201343210")).toBe("919876543210");
+    expect(parseInternationalPhone("\uFEFF\uFF0B49 30\u2014123456")).toBe("4930123456");
+    expect(stripInvisiblePhoneChars("\u202A\uFF0B44 7700\u2011900123\u202C")).toBe("+44 7700-900123");
   });
 
   it("rejects national-format numbers with no country code", () => {

@@ -46,7 +46,10 @@ import {
 import { useLocale, useTranslations } from 'next-intl';
 import { planCustomValueWrites } from '@/lib/contacts/custom-value-writes';
 import { contactHandle } from '@/lib/whatsapp/wa-identity';
-import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
+import {
+  parseInternationalPhone,
+  stripInvisiblePhoneChars,
+} from '@/lib/whatsapp/phone-utils';
 
 interface ContactDetailViewProps {
   open: boolean;
@@ -207,7 +210,8 @@ export function ContactDetailView({
   }
 
   async function saveDetails() {
-    if (!contactId || !editPhone.trim()) {
+    const cleanedPhone = stripInvisiblePhoneChars(editPhone).trim();
+    if (!contactId || !cleanedPhone) {
       toast.error(t('toastPhoneRequired'));
       return;
     }
@@ -216,8 +220,8 @@ export function ContactDetailView({
     // and a country code (issue #586). Unchanged numbers — including the
     // digits-only form the inbound webhook stores — are left alone so a
     // name/email edit is never blocked by the phone field.
-    const phoneChanged = editPhone.trim() !== (contact?.phone ?? '');
-    if (phoneChanged && !parseInternationalPhone(editPhone)) {
+    const phoneChanged = cleanedPhone !== (contact?.phone ?? '');
+    if (phoneChanged && !parseInternationalPhone(cleanedPhone)) {
       toast.error(t('toastPhoneNeedsCountryCode'));
       return;
     }
@@ -227,7 +231,7 @@ export function ContactDetailView({
       .from('contacts')
       .update({
         name: editName.trim() || null,
-        phone: editPhone.trim(),
+        phone: cleanedPhone,
         email: editEmail.trim() || null,
         company: editCompany.trim() || null,
         updated_at: new Date().toISOString(),

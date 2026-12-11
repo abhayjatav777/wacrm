@@ -62,11 +62,24 @@ export function isValidE164(phone: string): boolean {
 }
 
 /**
+ * Strip invisible Unicode formatting/control characters (such as BiDi marks
+ * copied from WhatsApp Web or Contacts) and normalize fullwidth `+` / Unicode
+ * dashes to their ASCII equivalents.
+ */
+export function stripInvisiblePhoneChars(raw: string): string {
+  if (!raw) return ''
+  return raw
+    .replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/\uFF0B/g, '+')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+}
+
+/**
  * Parse a phone number as typed by a person or sent by an API integrator.
  *
  * Requires the international `+` prefix so the country code is explicit,
  * then returns the digits-only form Meta wants — or null. Formatting noise
- * (spaces, dots, dashes, parentheses) between the digits is tolerated:
+ * (spaces, dots, dashes, parentheses, invisible BiDi marks) is tolerated:
  * "+1 (415) 555-1212" → "14155551212".
  *
  * Without the `+` requirement a national-format number passes `isValidE164`
@@ -78,7 +91,7 @@ export function isValidE164(phone: string): boolean {
  */
 export function parseInternationalPhone(raw: string | null | undefined): string | null {
   if (!raw) return null
-  const compact = raw.trim().replace(/[\s().-]/g, '')
+  const compact = stripInvisiblePhoneChars(raw).trim().replace(/[\s().-]/g, '')
   if (!compact.startsWith('+')) return null
   const digits = compact.slice(1)
   if (!/^\d+$/.test(digits)) return null

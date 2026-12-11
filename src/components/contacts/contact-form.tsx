@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
@@ -12,7 +12,11 @@ import {
   isUniqueViolation,
   type ExistingContact,
 } from '@/lib/contacts/dedupe';
-import { parseInternationalPhone } from '@/lib/whatsapp/phone-utils';
+import {
+  normalizePhone,
+  parseInternationalPhone,
+  stripInvisiblePhoneChars,
+} from '@/lib/whatsapp/phone-utils';
 import {
   Dialog,
   DialogContent,
@@ -65,7 +69,10 @@ export function ContactForm({
   const [dupMatch, setDupMatch] = useState<
     { contact: ExistingContact; exact: boolean } | null
   >(null);
-  const [checkingDup, setCheckingDup] = useState(false);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const dupCheckSeqRef = useRef(0);
+  const checkedPhoneRef = useRef<string | null>(null);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
 
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
@@ -79,29 +86,37 @@ export function ContactForm({
       setCompany(contact?.company ?? '');
       setSelectedTagIds(contactTags.map((ct) => ct.tag_id));
       setDupMatch(null);
+      setPhoneError(null);
+      setSaving(false);
+      dupCheckSeqRef.current++;
+      checkedPhoneRef.current = null;
       fetchTags();
     }
   }, [open, contact]);
 
   // Look up an existing contact with this number (new contacts only).
-  // Runs on blur so we don't query on every keystroke.
+  // Runs on blur so we don't query on every keystroke, without disabling
+  // the submit button mid-click.
   async function checkDuplicate() {
     if (isEdit || !accountId) return;
-    const value = phone.trim();
-    if (!value) {
+    const value = stripInvisiblePhoneChars(phone).trim();
+    if (!value || !normalizePhone(value)) {
       setDupMatch(null);
+      checkedPhoneRef.current = null;
       return;
     }
-    setCheckingDup(true);
+    const seq = ++dupCheckSeqRef.current;
     try {
       const existing = await findExistingContact(supabase, accountId, value);
+      if (seq !== dupCheckSeqRef.current) return;
+      checkedPhoneRef.current = value;
       setDupMatch(
         existing
           ? { contact: existing, exact: isExactMatch(existing, value) }
           : null,
       );
-    } finally {
-      setCheckingDup(false);
+    } catch {
+      // Non-fatal: handleSubmit and DB unique index remain the backstop.
     }
   }
 
@@ -125,9 +140,15 @@ export function ContactForm({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (saving) return;
 
-    if (!phone.trim()) {
-      toast.error(t('phoneRequired'));
+    const cleanedPhone = stripInvisiblePhoneChars(phone).trim();
+
+    if (!cleanedPhone) {
+      const msg = t('phoneRequired');
+      setPhoneError(msg);
+      toast.error(msg);
+      phoneInputRef.current?.focus();
       return;
     }
 
@@ -137,11 +158,16 @@ export function ContactForm({
     // when the number actually changed — contacts created by the inbound
     // webhook store Meta's digits-only form, and editing their name must
     // not be blocked by a phone the user never touched.
-    const phoneChanged = !isEdit || phone.trim() !== (contact?.phone ?? '');
-    if (phoneChanged && !parseInternationalPhone(phone)) {
-      toast.error(t('phoneNeedsCountryCode'));
+    const phoneChanged = !isEdit || cleanedPhone !== (contact?.phone ?? '');
+    if (phoneChanged && !parseInternationalPhone(cleanedPhone)) {
+      const msg = t('phoneNeedsCountryCode');
+      setPhoneError(msg);
+      toast.error(msg);
+      phoneInputRef.current?.focus();
       return;
     }
+
+    setPhoneError(null);
 
     // Hard-block an exact duplicate on create (the DB unique index is
     // the real backstop; this avoids a round-trip + a raw error toast).
@@ -160,6 +186,26 @@ export function ContactForm({
       if (!user) throw new Error(t('notAuthenticated'));
       if (!accountId) throw new Error(t('notLinkedToAccount'));
 
+      // If the user clicked Create right from the phone input before
+      // onBlur's duplicate check completed, verify here so first-click
+      // submission never drops clicks and still shows friendly duplicate UX.
+      if (!isEdit && checkedPhoneRef.current !== cleanedPhone) {
+        const existing = await findExistingContact(
+          supabase,
+          accountId,
+          cleanedPhone,
+        );
+        checkedPhoneRef.current = cleanedPhone;
+        if (existing) {
+          const exact = isExactMatch(existing, cleanedPhone);
+          setDupMatch({ contact: existing, exact });
+          if (exact) {
+            toast.error(t('toastConflict'));
+            return;
+          }
+        }
+      }
+
       let contactId = contact?.id;
 
       if (isEdit && contactId) {
@@ -167,7 +213,7 @@ export function ContactForm({
           .from('contacts')
           .update({
             name: name.trim() || null,
-            phone: phone.trim(),
+            phone: cleanedPhone,
             email: email.trim() || null,
             company: company.trim() || null,
             updated_at: new Date().toISOString(),
@@ -181,7 +227,7 @@ export function ContactForm({
             user_id: user.id,
             account_id: accountId,
             name: name.trim() || null,
-            phone: phone.trim(),
+            phone: cleanedPhone,
             email: email.trim() || null,
             company: company.trim() || null,
           })
@@ -266,17 +312,28 @@ export function ContactForm({
               {t('phoneLabel')} <span className="text-red-400">*</span>
             </Label>
             <Input
+              ref={phoneInputRef}
               id="cf-phone"
+              type="tel"
               value={phone}
+              aria-invalid={!!phoneError}
               onChange={(e) => {
-                setPhone(e.target.value);
+                const cleaned = stripInvisiblePhoneChars(e.target.value);
+                setPhone(cleaned);
+                if (phoneError) setPhoneError(null);
                 if (dupMatch) setDupMatch(null);
+                checkedPhoneRef.current = null;
+                dupCheckSeqRef.current++;
               }}
               onBlur={checkDuplicate}
               placeholder={t('phonePlaceholder')}
               className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
             />
-            {dupMatch ? (
+            {phoneError ? (
+              <p className="text-xs text-red-400" role="alert">
+                {phoneError}
+              </p>
+            ) : dupMatch ? (
               <div
                 className={`flex items-start gap-2 rounded-md border px-2.5 py-2 text-xs ${
                   dupMatch.exact
@@ -386,7 +443,7 @@ export function ContactForm({
             </Button>
             <Button
               type="submit"
-              disabled={saving || checkingDup || (!isEdit && !!dupMatch?.exact)}
+              disabled={saving || (!isEdit && !!dupMatch?.exact)}
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
             >
               {saving && <Loader2 className="size-4 animate-spin" />}
